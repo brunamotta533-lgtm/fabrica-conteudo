@@ -1,5 +1,5 @@
 # RELATORIO_TRABALHO.md — Fábrica de Conteúdo com IA
-Atualizado: 2026-12-07 14:00 (-03). Responsável pela execução: Tony (Muse).
+Atualizado: 2026-12-07 15:05 (-03). Responsável pela execução: Tony (Muse).
 Planejamento/supervisão: ChatGPT. Direção e aprovação final: Bruna.
 
 ## Acordo de trabalho em conjunto
@@ -217,6 +217,121 @@ a interface Streamlit com o app.py modificado foi verificada separadamente
 - `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\legendas_longo.srt`
 - `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\legendas_audio_enviado.srt`
 - `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\testar_legendas_roteiro.py` (script dos testes)
+
+## CORREÇÃO DO ALINHAMENTO — revisão ChatGPT 8,5/10 (2026-12-07 15:05, APROVADO E TESTADO)
+Revisão do ChatGPT sobre o código publicado no GitHub (leu app.py, relatório,
+requirements.txt e LEIA-ME.txt): nota 8,5/10. Quatro testes aprovados, mas uma
+fragilidade encontrada em `alinhar_frases_com_segmentos` — corrigida nesta etapa,
+aprovada pela Bruna. Legendas estilo Spotify NÃO foram implementadas (adiadas
+pelo ChatGPT até esta etapa ficar confiável). Nada de timeout Edge TTS nem
+.venv próprio nesta etapa (pendências antigas, continuam abertas).
+
+### Problema encontrado pelo ChatGPT
+Frases sem correspondência real eram distribuídas no tempo restante E contadas
+como casadas. A cobertura podia indicar 100% mesmo com alinhamento parcial
+falho, e o fallback podia não disparar. O limiar de semelhança 0,30 era
+permissivo demais e podia aceitar uma associação incorreta.
+
+### O que mudou no app.py (cópia atualizada)
+Backup feito ANTES da edição: `app_backup_antes_correcao_alinhamento.py`
+(hash 7C68A999..., igual ao app.py pré-correção). app.py passou de 25.906 para
+29.783 bytes. Nenhuma biblioteca instalada, nenhum ambiente novo, Whisper tiny
+mantido (int8, 1 thread). Projeto original NÃO tocado.
+- Novas constantes: `LIMIAR_SEMELHANCA = 0.50` e `COBERTURA_MINIMA_REAL = 0.50`.
+- Cada legenda ganhou os campos `"casada": True/False` e `"confianca": float`
+  (semelhança medida; 0,0 para frases apenas distribuídas).
+- A cobertura agora é a COBERTURA REAL: conta SOMENTE frases com
+  correspondência confirmada. Frases apenas distribuídas NÃO entram.
+- Frases sem par continuam distribuídas (nenhuma frase some), mas marcadas
+  como aproximação (`"casada": False`) e contadas em `frases_aproximadas`.
+- Frases distribuídas passam a ocupar o tempo restante do ÁUDIO
+  (novo parâmetro opcional `duracao_audio`), não só o resto do último segmento.
+- Fallback: se a cobertura real for < 0,50, o app usa a transcrição do Whisper
+  (`criar_srt`) com aviso na tela — o SRT do roteiro nem é gerado.
+- Aviso novo na interface: quando o roteiro é usado mas há frases aproximadas,
+  o app mostra quantas são ("Alinhamento parcial: X de N frases foram
+  posicionadas por aproximação, sem correspondência confirmada no áudio").
+  Legenda aproximada NUNCA é apresentada como sincronização confirmada.
+- Correção extra encontrada pelo teste NEW-a: o alinhador tentava casar no
+  máximo 3 frases por segmento, mas o Whisper às vezes junta 4+ frases num só
+  segmento (narração curta sem pausas). O teto subiu para 6 frases por segmento;
+  a escolha continua sendo a quantidade com MAIOR semelhança, então não há
+  risco de casar frases a mais por engano.
+
+### Justificativa do limiar 0,50 (medido nos testes, não chutado)
+- Correspondências REAIS observadas: 0,54 a 1,00. A menor foi 0,54 (Salmo 23,
+  "Deitar-me faz em verdes pastos..." — transcrição muito garbled: "Deitar me
+  fazem ver dispastos"). As demais: 0,67–1,00 (roteiro aprovado 0,95; frases
+  repetidas 0,79; parcial 0,91–1,00).
+- NÃO correspondências (áudio de outro texto, teste NEW-c): nenhuma chegou a
+  0,50 — cobertura real 0,00.
+- Conclusão: 0,50 separa os dois casos com folga. Um limiar 0,60 rejeitaria
+  um casamento verdadeiro (0,54); o antigo 0,30 aceitava associações fracas.
+- Corte de cobertura real 0,50 mantido: abaixo disso, fallback automático.
+
+### Testes executados no PC (2026-12-07, .venv existente, 35,9 s no total)
+Script: `teste_correcao.py` (em teste_ponta_a_ponta). Funções carregadas do
+app.py corrigido (AST); MP4 renderizado com o mesmo filtro de legendas do app.
+Interface Streamlit com o app.py corrigido: HTTP 200 (servidor parado após).
+4 antigos — TODOS PASSARAM NOVAMENTE:
+1. OLD-1 roteiro aprovado: PASSOU. Cobertura real 1,00; 3/3 casadas (conf 0,95);
+   SRT com EXATAMENTE as 3 frases do roteiro; 0 aproximadas.
+2. OLD-2 MP4 completo 720p: PASSOU. `video_corr_aprovado.mp4`, 616 KB, 8,93 s,
+   h264 1280x720 + AAC. Quadro t=2 s = imagem 1 (azul, RGB 48,111,148);
+   t=7 s = imagem 2 (marrom, RGB 144,90,48).
+3. OLD-3 áudio enviado sem roteiro: PASSOU. Caminho antigo preservado — SRT da
+   transcrição do Whisper (com os erros antigos, como esperado sem roteiro).
+4. OLD-4 Salmo 23 longo: PASSOU. Cobertura real 1,00; 11/11 casadas
+   (conf 0,54–1,00); `video_corr_longo.mp4`, 1,9 MB, 35,83 s.
+4 novos (5 casos, incluindo o limite) — TODOS PASSARAM:
+5. NEW-a frases repetidas ("O Senhor é bom." x3 + "Deus é fiel."): PASSOU.
+   Cobertura real 1,00; 4/4 casadas (conf 0,79); 0 aproximadas. (Antes da
+   correção do teto 3→6, este teste FALHOU com cobertura 0,75 — foi o teste
+   que revelou o problema.)
+6. NEW-b frase ausente no áudio (roteiro com "Esta frase não foi falada."):
+   PASSOU. Cobertura real 0,75; 3/4 casadas; 1 aproximada marcada
+   (8,34–8,90 s, conf 0,00); roteiro usado com aviso. A frase ausente NÃO
+   foi contada como casada.
+7. NEW-c transcrição muito diferente (roteiro aprovado, áudio sobre céu/mar):
+   PASSOU. Cobertura real 0,00; fallback acionado; o SRT gerado é a
+   transcrição e NÃO contém o texto do roteiro.
+8. NEW-d alinhamento parcial, metade narrada (4 de 8 frases): PASSOU.
+   Cobertura real 0,50 (limite); roteiro usado + 4 aproximadas marcadas
+   (conf 0,00). Observação honesta: as 4 aproximadas dividem só o fim do
+   áudio (7,60–8,23 s) — ficam visíveis por pouco tempo, e o aviso na tela
+   deixa claro que são aproximação, não sincronização confirmada.
+9. NEW-d2 parcial abaixo do corte (3 de 8 frases): PASSOU. Cobertura real
+   0,38; fallback acionado; SRT da transcrição, sem nenhuma legenda
+   aproximada apresentada como confirmada.
+- Memória: a medição de pico por contadores de processo nesta sessão remota
+  retornou 0–3 MB (artefato — valor impossível para o Python + Whisper, e a
+  transcrição rodou normalmente). Última medição válida: 229 MB de pico na
+  sessão anterior, com o mesmo modelo tiny. A correção só soma comparações de
+  texto curtas (difflib) e alguns campos por legenda — impacto de memória
+  desprezível por construção; nenhum modelo ou biblioteca nova.
+
+### Arquivos gerados/modificados no PC (nesta correção)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\Fabrica_Conteudo_Atualizada\app.py` (corrigido, 29.783 bytes)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\Fabrica_Conteudo_Atualizada\app_backup_antes_correcao_alinhamento.py` (backup pré-correção)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\teste_correcao.py` (script dos testes)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\video_corr_aprovado.mp4`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\legendas_corr_aprovado.srt`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\video_corr_longo.mp4`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\legendas_corr_salmo.srt`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\legendas_corr_audio_enviado.srt`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\narr_corr_*.mp3` (narrações dos testes)
+
+### Observação sobre a área de trabalho (mudança feita pela Bruna)
+A Bruna organizou a área de trabalho manualmente: o projeto ORIGINAL foi
+movido para `C:\Users\bruna\Desktop\Guardados\Fabrica_Conteudo` (app.py
+intacto, última modificação 30/11/2026 17:02 — NÃO tocado). O `.venv` usado
+nos testes passou a ser
+`C:\Users\bruna\Desktop\Guardados\Fabrica_Conteudo\.venv\Scripts\python.exe`
+(testado: importa streamlit, edge-tts e faster-whisper normalmente). A cópia
+atualizada continua em
+`C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\Fabrica_Conteudo_Atualizada`.
+Caminhos antigos que apontavam para `Desktop\Fabrica_Conteudo` devem ser
+atualizados para `Desktop\Guardados\Fabrica_Conteudo` nos próximos trabalhos.
 
 ## Próximas etapas propostas (aguardando definição do ChatGPT/Bruna)
 1. Criar .venv próprio na cópia atualizada.

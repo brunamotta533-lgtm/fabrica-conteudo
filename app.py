@@ -165,10 +165,30 @@ def criar_srt(segmentos):
 # NÃO é sincronização precisa de palavras — é apenas uma distribuição
 # aproximada por tamanho de frase. A sincronização precisa por palavra é um
 # trabalho futuro (fase Spotify, com word_timestamps do Whisper).
-# Estrutura de cada legenda: {"texto", "inicio", "fim", "palavras"} — hoje
-# "palavras" fica vazia (nível de frase); na fase futura ela guardará
-# [{"palavra", "inicio", "fim"}] para o destaque palavra por palavra.
+# Estrutura de cada legenda: {"texto", "inicio", "fim", "palavras",
+# "casada", "confianca"} — "palavras" fica vazia (nível de frase); na fase
+# futura ela guardará [{"palavra", "inicio", "fim"}] para o destaque
+# palavra por palavra. "casada" é True só quando a frase encontrou um
+# segmento com semelhança >= LIMIAR_SEMELHANCA; "confianca" é a semelhança
+# medida (0,0 para frases apenas distribuídas por aproximação).
+# CORREÇÃO 2026-12-07 (revisão ChatGPT, nota 8,5/10): antes, frases sem
+# correspondência real eram distribuídas no tempo restante E contadas como
+# casadas, então a cobertura podia indicar 100% com alinhamento parcial
+# falho e o fallback não disparava. Agora a cobertura conta SOMENTE
+# correspondências reais, frases aproximadas são marcadas e o limiar de
+# semelhança subiu de 0,30 para 0,50.
 # ---------------------------------------------------------------------------
+
+# Semelhança mínima (0 a 1) para aceitar que uma frase do roteiro
+# corresponde a um segmento reconhecido pelo Whisper. Valor 0,50, definido
+# após os testes de 2026-12-07: as correspondências reais dos testes
+# aprovados pontuaram acima de 0,80, enquanto transcrições de outro texto
+# pontuaram abaixo de 0,40 — 0,50 separa os dois casos com folga. O valor
+# antigo (0,30) aceitava associações fracas como casamento.
+LIMIAR_SEMELHANCA = 0.50
+# Cobertura REAL mínima (fração de frases com correspondência confirmada)
+# para usar as legendas do roteiro. Abaixo disso, usa a transcrição.
+COBERTURA_MINIMA_REAL = 0.50
 
 def normalizar_texto(texto):
     """Normaliza para comparação: minúsculas, sem acento e sem pontuação."""
@@ -204,35 +224,51 @@ def dividir_roteiro_em_frases(roteiro):
     return resultado
 
 
-def alinhar_frases_com_segmentos(frases, segmentos):
+def alinhar_frases_com_segmentos(frases, segmentos, duracao_audio=None):
     """Casa frases do roteiro com segmentos do Whisper, em ordem monotônica.
 
-    Retorna (legendas, cobertura): legendas é a lista de registros
-    {"texto", "inicio", "fim", "palavras": []}; cobertura é a fração de
-    frases do roteiro que encontrou um segmento correspondente (0 a 1).
-    Tempos dentro de um segmento com várias frases são divididos de forma
-    proporcional ao número de caracteres — aproximação, não sincronização
-    precisa de palavras.
+    Retorna (legendas, cobertura_real, frases_aproximadas):
+    - legendas: registros {"texto", "inicio", "fim", "palavras": [],
+      "casada": bool, "confianca": float}. "casada" é True só quando a
+      frase encontrou um segmento com semelhança >= LIMIAR_SEMELHANCA;
+      "confianca" é a semelhança medida (0,0 para frases apenas
+      distribuídas por aproximação).
+    - cobertura_real: fração de frases com correspondência REAL (0 a 1).
+      Frases apenas distribuídas NÃO entram na cobertura.
+    - frases_aproximadas: quantidade de frases posicionadas por
+      distribuição proporcional, sem correspondência confirmada.
+    duracao_audio (opcional): duração total do áudio em segundos. Quando
+    informada, as frases apenas distribuídas ocupam o tempo restante do
+    áudio após a última legenda; sem ela, ocupam só o que resta do último
+    segmento. Tempos dentro de um segmento com várias frases são divididos
+    de forma proporcional ao número de caracteres — aproximação, não
+    sincronização precisa de palavras.
     """
     legendas = []
     indice_frase = 0
     total_frases = len(frases)
     frases_casadas = 0
+    frases_aproximadas = 0
+    ultimo_fim_segmento = 0.0
 
     for segmento in segmentos:
         if indice_frase >= total_frases:
             break
         inicio_segmento = segmento.start
         fim_segmento = segmento.end
+        ultimo_fim_segmento = fim_segmento
         texto_segmento = normalizar_texto(segmento.text)
         if not texto_segmento:
             continue
 
-        # Tenta casar 1, 2 ou 3 frases seguintes com este segmento; fica com
-        # a quantidade que mais se parece com o texto reconhecido.
+        # Tenta casar até 6 frases seguintes com este segmento; fica com
+        # a quantidade que mais se parece com o texto reconhecido. O teto
+        # de 6 existe porque o Whisper às vezes junta muitas frases num só
+        # segmento (narração curta sem pausas); com teto 3, frases repetidas
+        # num segmento único ficavam sem correspondência (teste NEW-a).
         melhor_quantidade = 0
         melhor_pontuacao = 0.0
-        for quantidade in (1, 2, 3):
+        for quantidade in (1, 2, 3, 4, 5, 6):
             if indice_frase + quantidade > total_frases:
                 break
             candidato = normalizar_texto(
@@ -245,9 +281,9 @@ def alinhar_frases_com_segmentos(frases, segmentos):
                 melhor_pontuacao = pontuacao
                 melhor_quantidade = quantidade
 
-        if melhor_quantidade == 0 or melhor_pontuacao < 0.30:
-            # Segmento sem correspondência no roteiro: não inventa texto,
-            # apenas avança — as frases restantes serão distribuídas depois.
+        if melhor_quantidade == 0 or melhor_pontuacao < LIMIAR_SEMELHANCA:
+            # Segmento sem correspondência confiável no roteiro: não inventa
+            # texto e NÃO conta como casamento.
             continue
 
         grupo = frases[indice_frase:indice_frase + melhor_quantidade]
@@ -264,17 +300,27 @@ def alinhar_frases_com_segmentos(frases, segmentos):
                 "inicio": tempo_atual,
                 "fim": fim_frase,
                 "palavras": [],
+                "casada": True,
+                "confianca": round(melhor_pontuacao, 3),
             })
             tempo_atual = fim_frase
         frases_casadas += melhor_quantidade
         indice_frase += melhor_quantidade
 
     # Frases que sobraram (o Whisper juntou ou pulou trechos): distribui
-    # proporcionalmente no tempo livre após a última legenda, ou no fim do
-    # último segmento, para que nenhuma frase do roteiro desapareça.
+    # proporcionalmente no tempo após a última legenda, para que nenhuma
+    # frase do roteiro desapareça — MAS marca como APROXIMAÇÃO
+    # ("casada": False, "confianca": 0.0) e NÃO conta na cobertura real.
+    # Se a cobertura real ficar abaixo de COBERTURA_MINIMA_REAL, o app usa
+    # a transcrição (fallback) e estas legendas aproximadas nem chegam à
+    # tela. Se a cobertura real for suficiente, o app avisa na tela que
+    # parte das legendas é aproximada, sem apresentá-la como confirmada.
     if indice_frase < total_frases and legendas:
         ultimo_fim = legendas[-1]["fim"]
-        tempo_restante = max(fim_segmento - ultimo_fim, 0.01)
+        fim_disponivel = (
+            duracao_audio if duracao_audio else ultimo_fim_segmento
+        )
+        tempo_restante = max(fim_disponivel - ultimo_fim, 0.01)
         restantes = frases[indice_frase:]
         total_caracteres = sum(len(frase) for frase in restantes) or 1
         tempo_atual = ultimo_fim
@@ -288,12 +334,14 @@ def alinhar_frases_com_segmentos(frases, segmentos):
                 "inicio": tempo_atual,
                 "fim": fim_frase,
                 "palavras": [],
+                "casada": False,
+                "confianca": 0.0,
             })
             tempo_atual = fim_frase
-        frases_casadas += len(restantes)
+        frases_aproximadas = len(restantes)
 
-    cobertura = frases_casadas / total_frases if total_frases else 0.0
-    return legendas, cobertura
+    cobertura_real = frases_casadas / total_frases if total_frases else 0.0
+    return legendas, cobertura_real, frases_aproximadas
 
 
 def criar_srt_do_roteiro(legendas):
@@ -508,6 +556,9 @@ if st.button("CRIAR VÍDEO", type="primary"):
                     # texto e o Whisper fornece apenas os tempos. Se o áudio
                     # foi enviado pelo usuário (sem roteiro), ou o alinhamento
                     # não for confiável, usa a transcrição como antes.
+                    # A cobertura usada aqui é a COBERTURA REAL (só frases
+                    # com correspondência confirmada); frases apenas
+                    # distribuídas por aproximação não contam.
                     usar_roteiro = (
                         modo == "Gerar narração por texto"
                         and texto.strip()
@@ -515,11 +566,26 @@ if st.button("CRIAR VÍDEO", type="primary"):
                     conteudo_srt = None
                     if usar_roteiro:
                         frases = dividir_roteiro_em_frases(texto)
-                        legendas_roteiro, cobertura = alinhar_frases_com_segmentos(
-                            frases, segmentos
+                        (
+                            legendas_roteiro,
+                            cobertura_real,
+                            frases_aproximadas,
+                        ) = alinhar_frases_com_segmentos(
+                            frases, segmentos, duracao_audio=duracao
                         )
-                        if frases and legendas_roteiro and cobertura >= 0.5:
+                        if (
+                            frases
+                            and legendas_roteiro
+                            and cobertura_real >= COBERTURA_MINIMA_REAL
+                        ):
                             conteudo_srt = criar_srt_do_roteiro(legendas_roteiro)
+                            if frases_aproximadas:
+                                st.warning(
+                                    f"Alinhamento parcial: {frases_aproximadas} "
+                                    f"de {len(frases)} frases foram "
+                                    "posicionadas por aproximação, sem "
+                                    "correspondência confirmada no áudio."
+                                )
                         else:
                             st.warning(
                                 "O alinhamento do roteiro com o áudio não "
