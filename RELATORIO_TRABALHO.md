@@ -333,6 +333,52 @@ atualizada continua em
 Caminhos antigos que apontavam para `Desktop\Fabrica_Conteudo` devem ser
 atualizados para `Desktop\Guardados\Fabrica_Conteudo` nos próximos trabalhos.
 
+## DESENHO TÉCNICO REVISADO — automação com geração de imagens via Gemini API (2026-12-07, SEM alteração de código — só planejamento para revisão do ChatGPT)
+Resposta do ChatGPT à proposta: nota 8/10, direção aprovada com condições.
+Correção central (verificada pela Muse em busca na web em 2026-12-07): a geração
+de imagens pela API do Gemini NÃO é gratuita. Não há plano gratuito para saída
+de imagem em nenhum modelo Nano Banana. Preços (tabela oficial Google):
+- Gemini 3.1 Flash Lite Image (Nano Banana 2 Lite, `gemini-3.1-flash-lite-image`): US$ 0,0336 por imagem 1K — PRIMEIRA OPÇÃO.
+- Gemini Nano Banana 2.1 (`gemini-nano-banana-2.1`): US$ 0,0336 por imagem 1K.
+- Gemini 3.1 Flash Image (Nano Banana 2): US$ 0,067 por imagem 1K.
+- Gemini 3 Pro Image (Nano Banana Pro): US$ 0,134 por imagem 1K/2K.
+Custo estimado por vídeo (modelo Lite, 1K): 4 imagens = US$ 0,13; 6 imagens = US$ 0,20; 8 imagens = US$ 0,27. US$ 5 pré-pagos ≈ 148 imagens ≈ 18 vídeos de 8 imagens ou 37 vídeos de 4 imagens. A chave da API em si é gratuita; o que se paga é cada imagem gerada, e é preciso vincular faturamento (pré-pago). NADA será implementado que gere cobrança sem a Bruna saber e autorizar.
+Alternativa SEM CUSTO (recomendada como modo padrão inicial): banco de imagens gerado pela Muse e guardado no notebook; o aplicativo escolhe imagens por tema/palavras-chave, sem chamar API. Custo zero, funciona offline.
+
+### Fluxos separados (não é um fluxo só)
+A. Vídeo com música enviada: entrada = áudio + campo opcional (tema, letra ou descrição do estilo visual). O gerador de imagens NÃO escuta a música; as cenas são distribuídas pela duração do áudio e descritas a partir do tema/letra informados.
+B. Vídeo bíblico/devocional: entrada = texto bíblico + mensagem + estilo visual. O texto é interpretado e dividido numa sequência de cenas, cada uma com descrição visual própria.
+
+### Funções novas (independentes, antes da interface principal; Whisper intocado)
+- `obter_chave_gemini()` — lê a chave da variável de ambiente do Windows `GEMINI_API_KEY`. Nunca dentro do app.py, nunca no GitHub, nunca no relatório, nunca em mensagens de erro ou logs. Alternativa: segredos do Streamlit com o arquivo excluído do Git.
+- `gerar_roteiro_visual(conteudo, tipo)` — divide o conteúdo em cenas (máx. inicial 6 por vídeo) e cria uma descrição visual por cena, com sufixo de estilo fixo para continuidade visual.
+- `gerar_imagem_gemini(descricao)` — uma chamada por cena, modelo Lite; sem repetição automática ilimitada.
+- `salvar_imagem_gerada(bytes)` — valida (PNG/JPEG válido, não vazio), redimensiona para a resolução do vídeo (1280x720 ou 720x1280) e guarda em `imagens_geradas/` com nome = hash da descrição (reaproveitamento: mesmo pedido reutiliza a imagem já gerada, sem pagar de novo).
+- `preparar_imagens_video()` — reúne imagens enviadas manualmente e/ou geradas. A interface passa a oferecer a escolha; o bloqueio atual ("Envie pelo menos uma imagem") só vale quando nenhum dos dois modos for usado.
+
+### Limites e confirmação (anti-cobrança)
+- Máximo inicial: 6 imagens por vídeo. Antes de gerar, a tela mostra a quantidade e o custo estimado em US$ e pede confirmação da Bruna.
+- Uma imagem por vez, processada e salva antes da próxima; nunca carregar todas em RAM (notebook 4 GB).
+- Cache local por hash da descrição; Streamlit não regenera ao recarregar a página.
+
+### Tratamento de erros
+- Chave inválida → avisar que a chave precisa ser corrigida.
+- Limite atingido (429) → interromper e informar.
+- Faturamento não habilitado → informar que é preciso configurar o pré-pago.
+- Falha temporária (5xx) → tentar novamente no máximo 2 vezes, depois parar.
+- Imagem inválida/vazia → descartar e informar o erro.
+- Sem internet → interromper sem perder o áudio ou o texto digitado.
+
+### Riscos e como serão testados
+1. Música não compreendida pelo gerador → teste: vídeo musical com tema informado vs. sem tema; verificar se as imagens combinam.
+2. Continuidade visual entre cenas → teste: mesmo estilo em 6 cenas; verificar se cenário/cores se mantêm.
+3. Memória/armazenamento (4 GB) → teste: gerar 6 imagens e renderizar o vídeo acompanhando RAM; esperado igual ao teste anterior + imagens em disco.
+4. Cobrança/duplicação → teste: gerar, recarregar a página e gerar de novo o mesmo pedido; verificar que a 2ª vez reutiliza o cache e não chama a API.
+5. Falhas → testes: chave inválida, sem internet, limite simulado; verificar mensagens e que nada é cobrado sem confirmação.
+
+### Preservação
+Whisper tiny, alinhamento de legendas (limiar 0,50, cobertura real), vozes Francisca/Antônio, FFmpeg, limites atuais e todas as funcionalidades existentes permanecem. Só muda a entrada de imagens. Backup antes de qualquer edição; trabalho só na cópia atualizada; sem Spotify nesta etapa.
+
 ## Próximas etapas propostas (aguardando definição do ChatGPT/Bruna)
 1. Criar .venv próprio na cópia atualizada.
 2. Fase Spotify: destaque de palavras/frases (word_timestamps + .ass karaokê).
