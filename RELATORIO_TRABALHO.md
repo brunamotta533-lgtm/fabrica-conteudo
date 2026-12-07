@@ -159,8 +159,67 @@ karaokê (\k), que o FFmpeg com libass já queima. Nenhuma mudança de formato a
    teste anterior (modelo tiny, 1 thread). Se subir, parar e reportar.
 6. Regressão: Streamlit HTTP 200; projeto original intacto.
 
+## Implementação — legendas a partir do roteiro (2026-12-07, APROVADO E TESTADO)
+Backup feito ANTES da edição: `app_backup_antes_legendas_roteiro.py`
+(18.073 bytes, hash igual ao app.py original). Projeto original NÃO tocado
+(`C:\Users\bruna\Desktop\Fabrica_Conteudo\app.py`, última modificação
+30/11/2026 17:02). Nenhuma biblioteca instalada, nenhum ambiente novo,
+Whisper tiny mantido (int8, 1 thread). app.py passou de 18.073 para 25.906 bytes.
+
+### O que mudou no app.py (cópia atualizada)
+- Imports novos (biblioteca padrão do Python 3.13, sem instalar nada):
+  `difflib`, `re`, `unicodedata`.
+- Funções novas, logo após `criar_srt`:
+  - `normalizar_texto` — minúsculas, sem acento, sem pontuação (só para comparar).
+  - `dividir_roteiro_em_frases` — quebra por . ! ? …; frase > 80 caracteres divide na vírgula.
+  - `alinhar_frases_com_segmentos` — casa frases com segmentos do Whisper em ordem
+    monotônica, por semelhança (difflib, limiar 0,30); retorna legendas
+    `{"texto", "inicio", "fim", "palavras": []}` e a cobertura (0–1). Frases sem
+    par são distribuídas no tempo restante para nenhuma frase sumir.
+  - `criar_srt_do_roteiro` — gera o SRT reutilizando `formatar_tempo_srt` e a quebra em 42 caracteres.
+- Bloco de legendas alterado (única alteração fora das funções novas): se o modo
+  for narração por texto e houver roteiro, usa o novo caminho; se a cobertura for
+  < 0,50, ou o modo for áudio enviado, usa `criar_srt` (transcrição) como antes,
+  com aviso na tela (st.warning).
+- LIMITAÇÃO DOCUMENTADA (no código e aqui): a divisão proporcional de tempo dentro
+  de um segmento NÃO é sincronização precisa de palavras — é aproximação por tamanho
+  de frase. Sincronização precisa por palavra fica para a fase Spotify
+  (word_timestamps + .ass com karaokê).
+- Nada mais mudou: vozes, imagens, renderização, limites, downloads iguais.
+
+### Testes executados no PC (2026-12-07, .venv existente, 31,5 s no total)
+As funções foram carregadas diretamente do app.py modificado (AST), e o MP4 foi
+renderizado com o mesmo filtro de legendas do app. Teste pela tela do navegador
+não foi possível (navegador em nuvem não alcança o localhost do notebook);
+a interface Streamlit com o app.py modificado foi verificada separadamente
+(HTTP 200) e o servidor foi parado após o teste.
+1. Roteiro aprovado: PASSOU. Cobertura 1,00. SRT com EXATAMENTE as 3 frases do
+   roteiro (0–1,097 s / 1,097–4 s / 4–8 s), sem "condeus" nem "Angel", sem
+   sobreposição de tempos.
+2. MP4 completo 720p: PASSOU. `video_legendas_roteiro.mp4`, 543 KB, 8,93 s,
+   h264 1280x720 + AAC. Quadro t=2 s = imagem 1 (azul); t=7 s = imagem 2 (marrom).
+3. Áudio enviado sem roteiro: PASSOU. Caminho antigo preservado — SRT gerado pela
+   transcrição do Whisper (com os erros antigos, como esperado sem roteiro).
+4. Roteiro longo (10 frases, Salmo 23, 3 imagens): PASSOU. Cobertura 1,00,
+   10/10 frases presentes, nenhum tempo sobreposto, `video_longo.mp4` 1,6 MB, 30,70 s.
+5. Erros, pausas e sincronização: sem erros de execução. Pausas do Whisper (VAD)
+   preservadas (início/fim dos segmentos intocados). Sincronização em nível de
+   frase, não de palavra (limitação documentada).
+6. Memória: pico de 229 MB no processo Python durante a transcrição do Whisper
+   tiny — folgado nos 4 GB. Nenhum aumento em relação ao teste anterior.
+
+### Arquivos gerados no PC
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\Fabrica_Conteudo_Atualizada\app.py` (modificado)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\Fabrica_Conteudo_Atualizada\app_backup_antes_legendas_roteiro.py` (backup)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\video_legendas_roteiro.mp4`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\legendas_roteiro.srt`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\video_longo.mp4`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\legendas_longo.srt`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\legendas_audio_enviado.srt`
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\testar_legendas_roteiro.py` (script dos testes)
+
 ## Próximas etapas propostas (aguardando definição do ChatGPT/Bruna)
 1. Criar .venv próprio na cópia atualizada.
-2. Corrigir a precisão das legendas (modelo Whisper maior ou legendas a partir do roteiro).
+2. Fase Spotify: destaque de palavras/frases (word_timestamps + .ass karaokê).
 3. Adicionar timeout/retry na geração de voz Edge TTS.
 4. Testar vozes pt-BR mais naturais para conteúdo devocional.
