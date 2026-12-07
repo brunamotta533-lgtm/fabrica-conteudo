@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import asyncio
 import edge_tts
+import hashlib
 import textwrap
 import difflib
 import re
@@ -189,6 +190,225 @@ LIMIAR_SEMELHANCA = 0.50
 # Cobertura REAL mínima (fração de frases com correspondência confirmada)
 # para usar as legendas do roteiro. Abaixo disso, usa a transcrição.
 COBERTURA_MINIMA_REAL = 0.50
+
+
+# ---------------------------------------------------------------------------
+# MODO SEM CUSTO — BANCO DE IMAGENS (a partir de 2026-12-07)
+# O aplicativo escolhe sozinho as imagens de uma pasta local
+# ("banco_imagens/", organizada por tema), sem chamar nenhum serviço pago
+# e sem exigir chave de API. Custo: zero. Funciona offline.
+# Origem das imagens do lote inicial: geradas pela Muse (Tony) com
+# ferramenta de geração de imagem, sem custo, para uso livre nos vídeos
+# da Bruna. Licença: uso livre nos vídeos dela; não são fotos de terceiros.
+# Organização: banco_imagens/<tema>/<arquivo>.jpg, temas: devocional,
+# ceu, natureza, noite, estrada, cidade.
+# A integração paga com Gemini API fica PREPARADA (esqueleto desativado
+# abaixo), mas NÃO é usada: nenhuma chamada de rede é feita e nenhuma
+# chave é pedida. Decisão sobre os US$ 5 pré-pagos fica para depois do
+# teste do modo gratuito (recomendação do ChatGPT, 2026-12-07).
+# ---------------------------------------------------------------------------
+
+# Máximo de imagens do banco por vídeo (limite autorizado; ChatGPT
+# ajuste "e": ao atingir o limite, o processo para — nunca gera mais
+# imagens automaticamente).
+MAX_IMAGENS_BANCO = 6
+PASTA_BANCO_IMAGENS = Path(__file__).resolve().parent / "banco_imagens"
+
+# Palavras-chave por tema (comparação com o texto normalizado, sem acento).
+TEMAS_BANCO = {
+    "devocional": ["deus", "senhor", "fe", "oracao", "biblia", "salmo",
+        "jesus", "paz", "bencao", "luz", "amanhecer", "igreja", "cruz",
+        "espirito", "graca", "amor", "esperanca", "confianca", "perdao",
+        "salvacao", "louvor", "adoracao", "misericordia", "eterno"],
+    "ceu": ["ceu", "nuvem", "nuvens", "estrela", "estrelas", "lua", "sol",
+        "por do sol", "entardecer", "firmamento"],
+    "natureza": ["mar", "montanha", "montanhas", "floresta", "campo",
+        "jardim", "rio", "lago", "arvore", "flor", "flores", "natureza",
+        "terra", "criacao", "vale", "deserto", "oasis"],
+    "noite": ["noite", "madrugada", "escuro", "sono", "descanso", "sonho"],
+    "estrada": ["estrada", "caminho", "viagem", "carro", "rodovia",
+        "jornada", "andar", "seguir", "passos"],
+    "cidade": ["cidade", "rua", "predio", "neon", "urbano", "luzes"],
+}
+
+
+def chave_cache_banco(descricao, fonte, resolucao, formato):
+    """Chave de reaproveitamento do banco.
+
+    Ajuste obrigatório do ChatGPT: a chave inclui descrição + fonte
+    (banco/gemini) + resolução + formato. Se qualquer um mudar, a imagem
+    NÃO é reutilizada — evita reaproveitar uma imagem inadequada.
+    """
+    base = f"{descricao}|{fonte}|{resolucao}|{formato}"
+    return hashlib.sha256(base.encode("utf-8")).hexdigest()[:16]
+
+
+def classificar_tema(texto):
+    """Descobre o tema de uma cena pelas palavras-chave (maior pontuação)."""
+    texto_normalizado = normalizar_texto(texto or "")
+    melhor_tema = "devocional"
+    melhor_pontuacao = 0
+    for tema, palavras in TEMAS_BANCO.items():
+        pontuacao = sum(1 for palavra in palavras if palavra in texto_normalizado)
+        if pontuacao > melhor_pontuacao:
+            melhor_tema = tema
+            melhor_pontuacao = pontuacao
+    return melhor_tema
+
+
+def listar_imagens_banco(tema):
+    """Lista as imagens de um tema do banco (ordem alfabética, estável)."""
+    pasta = PASTA_BANCO_IMAGENS / tema
+    if not pasta.is_dir():
+        return []
+    return sorted(
+        caminho for caminho in pasta.iterdir()
+        if caminho.is_file()
+        and caminho.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
+    )
+
+
+def escolher_imagem_banco(descricao_cena, indice_cena=0):
+    """Escolhe uma imagem do banco para uma cena, pelo tema.
+
+    Rotação determinística: cenas diferentes da mesma descrição usam
+    imagens diferentes do tema (hash da descrição + índice da cena).
+    Se o tema não tiver imagens, usa qualquer imagem do banco; se o
+    banco estiver vazio, retorna (None, tema) — nunca quebra o vídeo.
+    Retorna (caminho_ou_None, tema).
+    """
+    tema = classificar_tema(descricao_cena)
+    imagens = listar_imagens_banco(tema)
+    if not imagens and PASTA_BANCO_IMAGENS.is_dir():
+        todas = []
+        for subpasta in sorted(PASTA_BANCO_IMAGENS.iterdir()):
+            if subpasta.is_dir():
+                todas.extend(listar_imagens_banco(subpasta.name))
+        imagens = todas
+    if not imagens:
+        return None, tema
+    posicao = (
+        hashlib.sha256(descricao_cena.encode("utf-8")).digest()[0]
+        + indice_cena
+    ) % len(imagens)
+    return imagens[posicao], tema
+
+
+def gerar_roteiro_visual(conteudo, tipo, duracao_audio=None):
+    """Divide o conteúdo em cenas visuais (no máximo MAX_IMAGENS_BANCO).
+
+    tipo "devocional": as frases do texto viram cenas agrupadas.
+    tipo "musica": as cenas são distribuídas pela duração do áudio, a
+    partir do tema/letra informados — o gerador NÃO escuta a música, por
+    isso o tema precisa ser informado (ou usa "noite estrada" padrão).
+    Retorna lista de {"texto", "descricao", "tema"}.
+    """
+    cenas = []
+    if tipo == "devocional":
+        frases = dividir_roteiro_em_frases(conteudo or "")
+        if not frases:
+            return []
+        quantidade = min(MAX_IMAGENS_BANCO, len(frases))
+        por_cena = math.ceil(len(frases) / quantidade)
+        for inicio in range(0, len(frases), por_cena):
+            grupo = frases[inicio:inicio + por_cena]
+            texto_cena = " ".join(grupo)
+            cenas.append({
+                "texto": texto_cena,
+                "descricao": texto_cena,
+                "tema": classificar_tema(texto_cena),
+            })
+    else:  # musica
+        tema_texto = (conteudo or "").strip() or "noite estrada"
+        quantidade = 4
+        if duracao_audio:
+            quantidade = min(
+                MAX_IMAGENS_BANCO,
+                max(2, int(duracao_audio // 12)),
+            )
+        for _ in range(quantidade):
+            cenas.append({
+                "texto": tema_texto,
+                "descricao": tema_texto,
+                "tema": classificar_tema(tema_texto),
+            })
+    return cenas[:MAX_IMAGENS_BANCO]
+
+
+def preparar_imagens_video(imagens_enviadas, usar_banco, cenas):
+    """Reúne as imagens do vídeo: enviadas manualmente e/ou do banco.
+
+    Retorna (fontes, obtidas, faltando):
+    - fontes: lista de (nome_arquivo, bytes) pronta para salvar.
+    - obtidas: quantas imagens do banco foram usadas.
+    - faltando: quantas cenas ficaram SEM imagem (ajuste do ChatGPT:
+      se uma imagem falhar depois de outras prontas, as concluídas são
+      PRESERVADAS e o número de faltantes é informado — nada some).
+    """
+    fontes = []
+    for imagem in (imagens_enviadas or []):
+        fontes.append((imagem.name, bytes(imagem.getbuffer())))
+    obtidas = 0
+    faltando = 0
+    usadas = set()  # evita repetir a mesma imagem do banco no vídeo
+    if usar_banco:
+        for indice, cena in enumerate(cenas or []):
+            if obtidas >= MAX_IMAGENS_BANCO:
+                break  # limite autorizado atingido: para, sem gerar mais
+            caminho, tema_cena = escolher_imagem_banco(
+                cena["descricao"], indice
+            )
+            if caminho is None:
+                faltando += 1
+                continue
+            if caminho in usadas:
+                lista_tema = listar_imagens_banco(tema_cena)
+                if len(lista_tema) > 1:
+                    posicao = (
+                        lista_tema.index(caminho) + 1
+                    ) % len(lista_tema)
+                    for _ in range(len(lista_tema)):
+                        if lista_tema[posicao] not in usadas:
+                            caminho = lista_tema[posicao]
+                            break
+                        posicao = (posicao + 1) % len(lista_tema)
+            usadas.add(caminho)
+            try:
+                fontes.append((caminho.name, caminho.read_bytes()))
+                obtidas += 1
+            except OSError:
+                faltando += 1
+    return fontes, obtidas, faltando
+
+
+def obter_chave_gemini():
+    """ESQUELETO DESATIVADO — modo pago (Gemini API).
+
+    Retorna (None, mensagem). Nenhuma chamada de rede é feita e nenhuma
+    chave é pedida ou lida. Quando (e se) a Bruna autorizar o modo pago,
+    esta função passará a ler a variável de ambiente GEMINI_API_KEY.
+    """
+    return None, (
+        "O modo Gemini (pago) não está ativo. "
+        "Use o banco de imagens sem custo."
+    )
+
+
+def gerar_imagem_gemini(descricao):
+    """ESQUELETO DESATIVADO — modo pago (Gemini API).
+
+    Retorna (None, mensagem). Nenhuma imagem é gerada, nenhuma chamada
+    de rede é feita e NADA é cobrado. Ativação futura exige: chave em
+    variável de ambiente, confirmação da Bruna mostrando o custo
+    estimado (que cobre SOMENTE as imagens — o roteiro visual também
+    pode consumir tokens, então o valor nunca será apresentado como
+    custo total garantido) e interrupção ao atingir o limite autorizado.
+    """
+    return None, (
+        "O modo Gemini (pago) não está ativo. "
+        "Nenhuma imagem foi gerada e nada foi cobrado."
+    )
+
 
 def normalizar_texto(texto):
     """Normaliza para comparação: minúsculas, sem acento e sem pontuação."""
@@ -396,11 +616,36 @@ else:
     )
 
 
-imagens = st.file_uploader(
-    "Envie as imagens do vídeo (até 30):",
-    type=["jpg", "jpeg", "png", "webp"],
-    accept_multiple_files=True
+tema_musica = ""
+if modo == "Enviar áudio pronto":
+    tema_musica = st.text_input(
+        "Tema, letra ou estilo visual da música (opcional):",
+        placeholder="Ex.: noite, estrada, neon — ou cole um trecho da letra",
+    )
+    st.caption(
+        "O aplicativo não escuta a música: as imagens do banco são "
+        "escolhidas a partir deste tema. Sem tema, usa 'noite estrada'."
+    )
+
+st.subheader("Imagens do vídeo")
+
+fonte_imagens = st.radio(
+    "De onde vêm as imagens?",
+    [
+        "Enviar imagens",
+        "Banco automático sem custo",
+        "Enviar imagens + banco automático",
+    ],
 )
+
+
+imagens = []
+if "Enviar" in fonte_imagens:
+    imagens = st.file_uploader(
+        "Envie as imagens do vídeo (até 30):",
+        type=["jpg", "jpeg", "png", "webp"],
+        accept_multiple_files=True
+    )
 
 formato = st.selectbox(
     "Formato do vídeo:",
@@ -431,7 +676,8 @@ tamanho_legenda = st.slider(
 st.caption(
     "O reconhecimento é feito em português. A primeira utilização pode demorar "
     "um pouco e requer baixar o modelo Whisper. Limites: áudio de até 32 MB, "
-    "imagens de até 10 MB cada e 64 MB no total."
+    "imagens de até 10 MB cada e 64 MB no total. O banco automático de imagens "
+    "é gratuito e funciona sem internet; o modo Gemini (pago) não está ativo."
 )
 
 
@@ -449,8 +695,11 @@ if st.button("CRIAR VÍDEO", type="primary"):
         st.error("Envie um arquivo de áudio.")
         st.stop()
 
-    if not imagens:
-        st.error("Envie pelo menos uma imagem.")
+    usar_banco = "banco" in fonte_imagens.lower()
+    if not imagens and not usar_banco:
+        st.error(
+            "Envie pelo menos uma imagem ou escolha o banco automático."
+        )
         st.stop()
 
     if len(imagens) > 30:
@@ -490,14 +739,6 @@ if st.button("CRIAR VÍDEO", type="primary"):
                 caminho_audio = pasta / f"audio{extensao}"
                 caminho_audio.write_bytes(audio_enviado.getbuffer())
 
-            caminhos_imagens = []
-
-            for i, imagem in enumerate(imagens):
-                extensao_imagem = Path(imagem.name).suffix.lower()
-                caminho = pasta / f"imagem_{i}{extensao_imagem}"
-                caminho.write_bytes(imagem.getbuffer())
-                caminhos_imagens.append(caminho)
-
             resultado = subprocess.run(
                 [
                     FFPROBE,
@@ -525,6 +766,51 @@ if st.button("CRIAR VÍDEO", type="primary"):
                 raise ValueError("O áudio está vazio ou possui duração inválida.")
             if duracao > MAX_AUDIO_SECONDS:
                 raise ValueError("A narração excede o limite de 15 minutos. Use um áudio mais curto.")
+
+            # IMAGENS: enviadas manualmente e/ou banco automático (sem custo).
+            # As cenas do roteiro visual são montadas aqui porque, no vídeo
+            # com música, a quantidade de cenas depende da duração do áudio.
+            if modo == "Gerar narração por texto":
+                cenas = gerar_roteiro_visual(texto, "devocional")
+            else:
+                cenas = gerar_roteiro_visual(
+                    tema_musica, "musica", duracao_audio=duracao
+                )
+            fontes_imagem, obtidas_banco, faltando_banco = (
+                preparar_imagens_video(imagens, usar_banco, cenas)
+            )
+            if not fontes_imagem:
+                raise ValueError(
+                    "Nenhuma imagem disponível: envie imagens ou use o "
+                    "banco automático (verifique se a pasta "
+                    "banco_imagens tem arquivos)."
+                )
+            if faltando_banco:
+                st.warning(
+                    f"{faltando_banco} cena(s) ficaram sem imagem no "
+                    f"banco; o vídeo usa as {obtidas_banco} imagem(ns) "
+                    "encontrada(s). As imagens já obtidas foram mantidas."
+                )
+            if obtidas_banco:
+                st.info(
+                    f"Banco automático: {obtidas_banco} imagem(ns) "
+                    "escolhida(s) por tema, sem custo."
+                )
+            tamanho_total_imagens = sum(
+                len(dados) for _nome, dados in fontes_imagem
+            )
+            if tamanho_total_imagens > MAX_TOTAL_UPLOAD_BYTES - tamanho_audio:
+                raise ValueError(
+                    "O conjunto de imagens excede 64 MB. Reduza o tamanho "
+                    "dos uploads e tente novamente."
+                )
+
+            caminhos_imagens = []
+            for i, (nome_imagem, dados_imagem) in enumerate(fontes_imagem):
+                extensao_imagem = Path(nome_imagem).suffix.lower() or ".jpg"
+                caminho = pasta / f"imagem_{i}{extensao_imagem}"
+                caminho.write_bytes(dados_imagem)
+                caminhos_imagens.append(caminho)
 
             # RECONHECIMENTO E CRIAÇÃO DAS LEGENDAS
 

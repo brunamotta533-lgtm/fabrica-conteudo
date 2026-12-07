@@ -379,6 +379,146 @@ B. Vídeo bíblico/devocional: entrada = texto bíblico + mensagem + estilo visu
 ### Preservação
 Whisper tiny, alinhamento de legendas (limiar 0,50, cobertura real), vozes Francisca/Antônio, FFmpeg, limites atuais e todas as funcionalidades existentes permanecem. Só muda a entrada de imagens. Backup antes de qualquer edição; trabalho só na cópia atualizada; sem Spotify nesta etapa.
 
+## MODO SEM CUSTO — automação de imagens (2026-12-07, APROVADO PELO CHATGPT 9/10, EM IMPLEMENTAÇÃO)
+Desenho aprovado pelo ChatGPT (nota 9/10) com 5 ajustes obrigatórios, todos
+aplicados (ver "O que mudou" abaixo). Decisão da Bruna: implementar o modo
+sem custo; os US$ 5 pré-pagos do Gemini ficam para depois do teste do modo
+gratuito. Nenhuma chamada paga, nenhuma chave de API exigida.
+
+### PARTE 1 — Pesquisa de alternativas gratuitas (verificada na web em 2026-12-07)
+Fontes: documentação oficial Pollinations (APIDOCS.md), FreeAPI.watch
+("Free Stock Photo APIs 2026", verificado em dezembro de 2026),
+blog.laozhang.ai ("Free Image API in 2026", 10/10/2026).
+1. Pollinations Classic API (https://image.pollinations.ai/prompt/{prompt}):
+   VERIFICADO — gratuito, sem cadastro, sem chave, chamada HTTP GET simples.
+   Limites confirmados: 1 imagem por vez por IP, com pelo menos 45 s entre
+   pedidos; área máxima 768x768 px; cada imagem gratuita carrega um pequeno
+   logo Pollinations no canto; sem garantia de funcionamento ("best effort",
+   limites podem mudar). DECISÃO: NÃO implementado agora — resolução baixa
+   para vídeo 720p, logo na imagem e espera de 45 s por imagem (6 imagens
+   = ~5 min) pioram o resultado; fica registrado como opção futura opcional.
+2. Unsplash API: VERIFICADO — gratuita, licença Unsplash (uso comercial
+   liberado, sem atribuição obrigatória), 50 requisições/hora em modo demo
+   (1.000/hora após aprovação). Exige cadastro por e-mail e chave de API.
+   DECISÃO: não implementado agora — exige chave/cadastro e devolve fotos
+   existentes (não gera imagens por tema devocional específico); opção
+   futura se o banco local ficar pequeno.
+3. Pexels API: VERIFICADO — gratuita e com bom volume (200/hora, 20.000/mês),
+   MAS a emissão de novas chaves está PAUSADA desde o início de outubro de
+   2026, sem data de reabertura. DECISÃO: descartado — não dá para obter
+   chave nova.
+4. Pixabay API: VERIFICADO — gratuita, 100 requisições/60 s, licença
+   Pixabay (uso comercial liberado), fotos/ilustrações/vídeos/música.
+   Exige cadastro por e-mail e chave; regras pedem baixar e guardar as
+   imagens (sem hotlink permanente). DECISÃO: não implementado agora —
+   mesma razão do Unsplash (chave + fotos existentes); opção futura.
+5. Openverse (WordPress): VERIFICADO — sem chave, mídia com licença aberta
+   (800M+ itens), mas a licença varia por arquivo e a atribuição varia.
+   DECISÃO: descartado para uso automático — risco de licença/atribuição
+   por arquivo sem revisão humana.
+6. Picsum: VERIFICADO — sem chave, sem cadastro, mas devolve fotos
+   ALEATÓRIAS, sem busca por tema. DECISÃO: descartado — não serve para
+   escolher imagem por tema da cena.
+7. Modelos locais (ex.: Stable Diffusion no notebook): DESCARTADO por
+   inviabilidade confirmada — precisam de GPU com vários GB de VRAM (o
+   notebook tem Intel UHD integrada e 4 GB de RAM no total); em CPU a
+   geração de uma imagem levaria muitos minutos e travaria o computador.
+8. Gemini API (Nano Banana): já verificado na etapa anterior — NÃO é
+   gratuito (US$ 0,0336 por imagem 1K no modelo Lite, sem plano gratuito);
+   fica como modo pago opcional futuro, desativado.
+CONCLUSÃO DA PESQUISA: a opção sem custo mais segura e imediata é o banco
+local de imagens geradas pela Muse (custo zero, offline, sem chave, sem
+logo, em 1280x720 ou maior). Pollinations fica como segunda opção futura
+(se a Bruna aceitar o logo e a espera de 45 s por imagem).
+
+### O que mudou no app.py (cópia atualizada)
+Backup feito ANTES da edição: `app_backup_antes_modo_sem_custo.py`
+(hash igual ao app.py pré-edição, verificado no PC). app.py passou de
+29.783 para 41.727 bytes. Nenhuma biblioteca instalada, nenhum ambiente
+novo, Whisper tiny mantido, projeto original NÃO tocado.
+- Pasta nova `banco_imagens/` na cópia atualizada, organizada por tema:
+  devocional (3 imagens), ceu (1), natureza (1), noite (1), estrada (1),
+  cidade (1) — total 8 imagens 2048x1152 (16:9), JPG.
+  Origem: geradas pela Muse (Tony) com ferramenta de geração de imagem,
+  sem custo, para uso livre nos vídeos da Bruna. Licença: uso livre nos
+  vídeos dela; não são fotos de terceiros e não exigem atribuição.
+  Arquivos: devocional-amanhecer.jpg, devocional-biblia.jpg,
+  devocional-oracao.jpg, ceu-nuvens.jpg, natureza-lago.jpg,
+  noite-estrelas.jpg, estrada-por-do-sol.jpg, cidade-noite.jpg.
+- Funções novas (antes da interface principal):
+  `gerar_roteiro_visual(conteudo, tipo, duracao_audio)` — devocional:
+  frases do texto viram cenas agrupadas (máx. 6); música: cenas
+  distribuídas pela duração do áudio a partir do tema/letra (o gerador
+  NÃO escuta a música).
+  `classificar_tema(texto)` — tema da cena por palavras-chave.
+  `escolher_imagem_banco(descricao, indice)` — escolhe por tema, com
+  rotação (cenas diferentes usam imagens diferentes do tema); sem imagem
+  no tema, usa qualquer imagem do banco; banco vazio retorna None.
+  `listar_imagens_banco(tema)` — lista estável por tema.
+  `preparar_imagens_video(enviadas, usar_banco, cenas)` — reúne enviadas
+  e/ou banco; devolve (fontes, obtidas, faltando).
+  `chave_cache_banco(descricao, fonte, resolucao, formato)` — hash SHA256
+  dos quatro itens (ajuste do ChatGPT).
+  `obter_chave_gemini()` e `gerar_imagem_gemini()` — ESQUELETO DESATIVADO:
+  retornam mensagem de que o modo pago não está ativo; nenhuma chamada
+  de rede, nenhuma chave pedida, nada cobrado. Escolha justificada: é a
+  opção mais segura — o código pago existe só como estrutura, sem nenhum
+  caminho que possa gastar dinheiro por engano.
+- Interface: escolha da origem das imagens — "Enviar imagens", "Banco
+  automático sem custo" ou "Enviar imagens + banco automático". No modo
+  áudio enviado, campo opcional "Tema, letra ou estilo visual da música".
+  O bloqueio "Envie pelo menos uma imagem" agora só vale quando nenhum
+  modo foi escolhido. O app avisa quantas imagens do banco foram usadas
+  e quantas cenas ficaram sem imagem (imagens já obtidas são mantidas).
+- Os 5 ajustes obrigatórios do ChatGPT: (a) cache por hash com descrição
+  + fonte + resolução + formato; (b) previsto no código/relatório que a
+  confirmação futura do modo pago dirá que o valor cobre SOMENTE as
+  imagens (o roteiro visual também pode consumir tokens — nunca será
+  custo total garantido); (c) origem, licença e organização do banco
+  especificadas acima; (d) falha preserva as imagens concluídas e informa
+  quantas faltaram; (e) limite de 6 imagens por vídeo, com interrupção ao
+  atingi-lo, sem gerar novas automaticamente.
+- Preservado: Whisper tiny, alinhamento de legendas (limiar 0,50,
+  cobertura real), vozes Francisca/Antônio, FFmpeg, limites e downloads.
+  Legendas estilo Spotify NÃO implementadas nesta etapa.
+
+### Testes do modo sem custo (PC, 2026-12-07, .venv existente)
+Script: `testar_modo_sem_custo.py` (em teste_ponta_a_ponta). Funções
+carregadas do app.py modificado (AST); MP4s renderizados com o mesmo
+pipeline do app (Edge TTS + Whisper tiny + FFmpeg). Interface Streamlit
+verificada separadamente (HTTP 200, servidor parado após o teste).
+1. TESTE (a) vídeo devocional com banco: PASSOU. Roteiro Salmo 23 (6
+   frases), voz Francisca, 6 cenas, 6/6 imagens obtidas do banco, 0
+   faltando; cobertura real das legendas 1,00, 0 aproximadas.
+   `video_banco_devocional.mp4`, 2.973.196 bytes, 15,96 s, h264 1280x720
+   + AAC. Quadro t=2 s RGB (101,80,64) ≠ quadro final RGB (127,113,96):
+   imagens diferentes aparecem ao longo do vídeo.
+2. TESTE (b) vídeo musical com banco: PASSOU. Áudio enviado + tema
+   "noite estrada neon": 2 cenas, tema "noite", 2/2 imagens obtidas,
+   0 faltando. `video_banco_musica.mp4`, 283.431 bytes, 6,22 s.
+3. TESTE (c) modo manual antigo: PASSOU. 2 imagens enviadas passam por
+   `preparar_imagens_video` sem banco (0 do banco, 0 faltando) e o vídeo
+   renderiza: `video_banco_manual.mp4`, 511.712 bytes.
+4. TESTE (d) nenhum modo / banco vazio / Gemini desativado: PASSOU.
+   Sem imagens e sem banco → fontes vazias (o app mostra o erro e para).
+   Banco vazio simulado → `escolher_imagem_banco` retorna None sem
+   quebrar. `obter_chave_gemini()` e `gerar_imagem_gemini()` retornam a
+   mensagem de modo desativado; nenhuma chamada de rede. Chave de cache
+   difere quando a resolução muda.
+5. TESTE (e) Streamlit com app.py modificado: PASSOU. HTTP 200 em
+   localhost:8501 (servidor parado após o teste).
+- Observação honesta: com 5 cenas devocionais e só 3 imagens no tema
+  devocional, 2 imagens se repetem no vídeo (não há como evitar com o
+  lote inicial de 8). A rotação evita repetir enquanto houver imagens
+  diferentes no tema; ampliar o banco (mais imagens por tema) resolve.
+  Custo total desta etapa: zero.
+
+### Arquivos gerados/modificados no PC (nesta etapa)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\Fabrica_Conteudo_Atualizada\app.py` (modificado, 41.727 bytes)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\Fabrica_Conteudo_Atualizada\app_backup_antes_modo_sem_custo.py` (backup)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\Fabrica_Conteudo_Atualizada\banco_imagens\` (8 imagens, 6 temas)
+- `C:\Users\bruna\Desktop\Fabrica_Conteudo_Atualizada\teste_ponta_a_ponta\testar_modo_sem_custo.py` (script dos testes)
+
 ## Próximas etapas propostas (aguardando definição do ChatGPT/Bruna)
 1. Criar .venv próprio na cópia atualizada.
 2. Fase Spotify: destaque de palavras/frases (word_timestamps + .ass karaokê).
