@@ -1,0 +1,4 @@
+streamlit>=1.67,<2
+edge-tts>=7.4.2,<8
+faster-whisper==1.2.1
+av==18.1.1

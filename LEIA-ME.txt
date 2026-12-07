@@ -1,0 +1,29 @@
+FÁBRICA DE CONTEÚDO — CÓPIA ORGANIZADA
+
+Esta pasta contém uma cópia organizada do projeto recebido.
+O projeto original do notebook não foi alterado.
+
+ARQUIVOS
+- app.py: programa principal, com localização automática do FFmpeg.
+- app_backup_voz_audio.py: cópia de segurança recebida, preservada sem alterações.
+- requirements.txt: lista das bibliotecas Python necessárias.
+- .streamlit/config.toml: limite por arquivo enviado ao Streamlit (32 MB).
+
+COMO EXECUTAR NO NOTEBOOK
+1. Abra o Prompt de Comando dentro desta pasta.
+2. Ative o ambiente virtual já existente no notebook, se estiver usando a pasta original:
+   .venv\Scripts\activate
+3. Execute:
+   streamlit run app.py
+
+IMPORTANTE
+- Esta cópia não inclui o ambiente .venv nem os executáveis do FFmpeg.
+- O FFmpeg deve continuar instalado no notebook.
+- O programa procura ffmpeg.exe e ffprobe.exe no PATH e na Área de Trabalho.
+- Também aceita FFMPEG_PATH e FFPROBE_PATH apontando para os executáveis ou para a pasta bin.
+- O app valida ambos os executáveis na inicialização e informa a versão detectada.
+- Limites da aplicação: áudio até 32 MB e 15 minutos; imagem até 10 MB; uploads até 64 MB no total; roteiro até 20.000 caracteres.
+- O vídeo é renderizado em 720p, com um thread de processamento, para reduzir a carga no notebook.
+- A geração de voz Edge TTS precisa de internet.
+- O modelo Whisper tiny pode precisar ser baixado na primeira utilização.
+- Não substitua o app.py original antes de testar esta versão.
